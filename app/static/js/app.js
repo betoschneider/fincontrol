@@ -319,9 +319,25 @@ function ativarAba(tabId) {
     atualizarVisibilidadeBotoes();
 }
 
-// Inicia fluxo de login com Google: Authorization Code Flow (PKCE implícito via servidor)
-// Abre popup que redireciona para Google OAuth e recebe o authorization code via postMessage
-function iniciarLoginGoogle() {
+// Estado do popup OAuth em andamento: evita listeners duplicados (o login e a
+// reautorização do 2FA usam o mesmo popup) e limpa tudo ao fechar/cancelar.
+let googleOAuthListener = null;
+let googleOAuthPopup = null;
+
+function limparGoogleOAuth() {
+    if (googleOAuthListener) {
+        window.removeEventListener('message', googleOAuthListener);
+        googleOAuthListener = null;
+    }
+    if (googleOAuthPopup) {
+        try { googleOAuthPopup.close(); } catch (e) {}
+        googleOAuthPopup = null;
+    }
+}
+
+// Abre o popup do Google OAuth e entrega o authorization code ao callback.
+// Reutilizado pelo login e pela reautorização do 2FA.
+function iniciarGoogleOAuth(onCode) {
     // O servidor informa se o OAuth está ativo (via /api/auth/status); sem a
     // confirmação, o botão permanece oculto (segurança por padrão).
     if (window.GOOGLE_OAUTH_ENABLED !== true) {
@@ -336,6 +352,8 @@ function iniciarLoginGoogle() {
         return;
     }
 
+    limparGoogleOAuth();
+
     // Abre o popup primeiro (dentro do gesto do usuário, evita bloqueio de
     // popup) e navega para o Google após obter o state nonce do servidor.
     const w = window.open('', 'google_oauth', 'width=600,height=700');
@@ -343,6 +361,7 @@ function iniciarLoginGoogle() {
         alert('Habilite popups para usar o login com Google.');
         return;
     }
+    googleOAuthPopup = w;
 
     // O state é um nonce aleatório emitido pelo servidor (ISSUE 5): uso
     // único, com TTL, vinculado à origin — não é mais a origin fixa.
@@ -369,17 +388,33 @@ function iniciarLoginGoogle() {
             try { w.close(); } catch(e){}
         });
 
+    let timer = null;
+
     function onMessage(e) {
         if (e.origin !== window.location.origin) return;
         const data = e.data || {};
         if (data.type === 'google-auth-code' && data.code) {
-            window.removeEventListener('message', onMessage);
-            if (w) try { w.close(); } catch(e){}
-            autenticarViaGoogle(data.code, data.state || '');
+            if (timer) clearInterval(timer);
+            limparGoogleOAuth();
+            onCode(data.code, data.state || '');
         }
     }
 
+    googleOAuthListener = onMessage;
     window.addEventListener('message', onMessage);
+
+    // Se o usuário fechar o popup sem concluir, remove o listener (evita que
+    // um fluxo posterior dispare também o callback antigo).
+    timer = setInterval(() => {
+        if (w.closed) {
+            clearInterval(timer);
+            if (googleOAuthListener === onMessage) limparGoogleOAuth();
+        }
+    }, 1000);
+}
+
+function iniciarLoginGoogle() {
+    iniciarGoogleOAuth((code, state) => autenticarViaGoogle(code, state));
 }
 
 async function autenticarViaGoogle(code, state) {
@@ -412,6 +447,12 @@ async function autenticarViaGoogle(code, state) {
 
 // Tenta detectar se o usuário está logado no Google e mostra a foto de perfil
 function atualizarBotaoGoogle() {
+    // Botão "Conectar com Google" do reset de 2FA só aparece se o OAuth estiver ativo
+    const btnMfaGoogleGroup = document.getElementById('mfa-google-group');
+    if (btnMfaGoogleGroup) {
+        btnMfaGoogleGroup.classList.toggle('hidden', window.GOOGLE_OAUTH_ENABLED !== true);
+    }
+
     const btnGoogle = document.getElementById('btn-google-login');
     if (!btnGoogle) return;
 
@@ -637,9 +678,10 @@ async function realizarCadastro() {
             errorEl.classList.add("hidden");
 
             // Exibe a tela de configuração 2FA com QR Code
+            const qrImg = document.getElementById("setup-qr-img");
             document.getElementById("setup-secret-key").value = data.totp_secret;
-            document.getElementById("setup-qr-img").src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(data.totp_uri)}`;
-
+            qrImg.src = data.qr_data_uri || "";
+            qrImg.style.display = data.qr_data_uri ? "" : "none";
             showAuthScreen("auth-setup-2fa");
 
             // Limpa formulário
@@ -2711,28 +2753,27 @@ function renderInvestmentPortfolio() {
         }
     }
 
-    // Delta latest: variação em relação ao valor anterior
+    // Delta latest: variação em relação à última consulta do dia anterior
     const deltaLatestEl = document.getElementById("inv-total-delta-latest");
     if (deltaLatestEl) {
         const deltaLatest = metrics.metric_delta_latest;
-        if (deltaLatest !== null && deltaLatest !== undefined) {
+        const lastDate = metrics.last_query_date;
+
+        if (deltaLatest !== null && deltaLatest !== undefined && lastDate) {
+            const d = new Date(lastDate);
+            const dataRef = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
             const signal = deltaLatest >= 0 ? "+" : "";
             const seta = deltaLatest >= 0 ? "▲ " : "▼ ";
-            deltaLatestEl.textContent = `${seta}${signal}${formatNumber(deltaLatest, 2)}% (vs. anterior)`;
+            deltaLatestEl.textContent = `${seta}${signal}${formatNumber(deltaLatest, 2)}% (vs. ${dataRef})`;
             deltaLatestEl.style.color = deltaLatest >= 0 ? "var(--color-receita, #009e73)" : "var(--color-despesa, #d55e00)";
-        } else {
-            deltaLatestEl.textContent = "";
-        }
-        // Tooltip com data da consulta anterior
-        const lastDate = metrics.last_query_date;
-        if (lastDate) {
-            const d = new Date(lastDate);
-            deltaLatestEl.title = `Consulta anterior: ${d.toLocaleString("pt-BR")}`;
+            deltaLatestEl.title = `Última consulta do dia anterior: ${d.toLocaleString("pt-BR")}`;
             if (yieldEl) {
-                yieldEl.title += ` | Consulta anterior: ${d.toLocaleString("pt-BR")}`;
+                yieldEl.title += ` | Última consulta do dia anterior: ${d.toLocaleString("pt-BR")}`;
             }
         } else {
-            deltaLatestEl.title = "Nenhuma consulta anterior disponível.";
+            deltaLatestEl.textContent = "Sem consulta anterior";
+            deltaLatestEl.style.color = "var(--text-secondary)";
+            deltaLatestEl.title = "O percentual (vs. anterior) é exibido quando há uma consulta anterior registrada.";
         }
     }
 
@@ -4699,6 +4740,135 @@ async function salvarSenha() {
     }
 }
 
+function initMfaReset() {
+    const btnReset = document.getElementById("btn-mfa-reset");
+    const btnConfirm = document.getElementById("btn-mfa-confirm");
+    const btnCancel = document.getElementById("btn-mfa-cancel");
+    const btnGoogle = document.getElementById("btn-mfa-google");
+    if (!btnReset || !btnConfirm || !btnCancel) return;
+
+    const passwordInput = document.getElementById("profile-mfa-password");
+    const stepPassword = document.getElementById("mfa-reset-step-password");
+    const stepSetup = document.getElementById("mfa-reset-step-setup");
+    const qrImg = document.getElementById("mfa-reset-qr");
+    const secretInput = document.getElementById("mfa-reset-secret");
+    const codeInput = document.getElementById("mfa-reset-code");
+    const msgEl = document.getElementById("mfa-reset-msg");
+
+    const limparSetup = () => {
+        qrImg.src = "";
+        qrImg.style.display = "";
+        secretInput.value = "";
+        codeInput.value = "";
+        stepSetup.classList.add("hidden");
+        stepPassword.classList.remove("hidden");
+    };
+
+    const exibirMensagem = (texto) => {
+        msgEl.textContent = texto;
+        msgEl.classList.remove("hidden");
+        setTimeout(() => msgEl.classList.add("hidden"), 5000);
+    };
+
+    const solicitarNovoQr = async (payload) => {
+        btnReset.disabled = true;
+        try {
+            const resp = await fetch("/api/profile/mfa/reset", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            if (resp.status === 401) { realizarLogout(); return; }
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || "Não foi possível gerar o novo QR Code.");
+
+            passwordInput.value = "";
+            secretInput.value = data.totp_secret || "";
+            qrImg.src = data.qr_data_uri || "";
+            qrImg.style.display = data.qr_data_uri ? "" : "none";
+            stepPassword.classList.add("hidden");
+            stepSetup.classList.remove("hidden");
+            msgEl.classList.add("hidden");
+            codeInput.focus();
+        } catch (e) {
+            alert(e.message || "Erro de conexão.");
+        } finally {
+            btnReset.disabled = false;
+        }
+    };
+
+    btnReset.addEventListener("click", () => {
+        const password = passwordInput.value;
+        if (!password) {
+            alert("Informe sua senha atual.");
+            return;
+        }
+        solicitarNovoQr({ password });
+    });
+
+    if (btnGoogle) {
+        btnGoogle.addEventListener("click", () => {
+            iniciarGoogleOAuth(async (code, state) => {
+                btnGoogle.disabled = true;
+                try {
+                    const resp = await fetch("/api/auth/mfa/google", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ code, state })
+                    });
+                    if (resp.status === 401) { realizarLogout(); return; }
+                    const data = await resp.json();
+                    if (!resp.ok) throw new Error(data.detail || "Não foi possível validar a conta Google.");
+                    await solicitarNovoQr({ via_google: true });
+                } catch (e) {
+                    alert(e.message || "Erro de conexão.");
+                } finally {
+                    btnGoogle.disabled = false;
+                }
+            });
+        });
+    }
+
+    btnConfirm.addEventListener("click", async () => {
+        const code = codeInput.value.trim();
+        if (!/^\d{6}$/.test(code)) {
+            alert("Informe o código de 6 dígitos do novo autenticador.");
+            return;
+        }
+
+        btnConfirm.disabled = true;
+        try {
+            const resp = await fetch("/api/profile/mfa/confirm", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ code })
+            });
+            if (resp.status === 401) { realizarLogout(); return; }
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || "Não foi possível confirmar o novo 2FA.");
+
+            limparSetup();
+            exibirMensagem(data.message || "Novo 2FA ativado!");
+        } catch (e) {
+            alert(e.message || "Erro de conexão.");
+        } finally {
+            btnConfirm.disabled = false;
+        }
+    });
+
+    btnCancel.addEventListener("click", () => {
+        // Descarta o segredo pendente no servidor (se a requisição falhar, o
+        // pendente expira sozinho em alguns minutos).
+        fetch("/api/profile/mfa/cancel", { method: "POST" }).catch(() => {});
+        limparSetup();
+        msgEl.classList.add("hidden");
+    });
+
+    codeInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") btnConfirm.click();
+    });
+}
+
 async function salvarConfigAI() {
     const provider = document.getElementById("profile-ai-provider").value;
     const apiKeyField = document.getElementById("profile-api-key");
@@ -4812,6 +4982,8 @@ function initPerfil() {
     if (btnPerfilRedirect) {
         btnPerfilRedirect.addEventListener("click", () => ativarAba('tab-perfil'));
     }
+
+    initMfaReset();
 }
 
 function initInsights() {

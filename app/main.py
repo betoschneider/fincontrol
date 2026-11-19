@@ -299,6 +299,7 @@ class UserResponse(BaseModel):
     username: str
     totp_secret: str
     totp_uri: str
+    qr_data_uri: Optional[str] = None
 
 
 class LoginStep1Request(BaseModel):
@@ -362,6 +363,7 @@ def register(
         username=user.username,
         totp_secret=user.totp_secret,
         totp_uri=totp_uri,
+        qr_data_uri=profile.gerar_qr_data_uri(totp_uri),
     )
 
 
@@ -511,27 +513,10 @@ def oauth_state(request: Request):
     return {"state": state}
 
 
-@app.post("/api/auth/login/google")
-def login_google(
-    payload: GoogleLoginRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-):
-    if not _google_oauth_ativo():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Login com Google desativado.",
-        )
-
-    _verificar_limite_taxa(f"google:{_ip_do_cliente(request)}", 10, 900)
-
-    # O state é um nonce emitido por POST /api/auth/oauth/state (ISSUE 5):
-    # valida existência, uso único, expiração e a origin vinculada antes de
-    # montar o redirect_uri — o redirect_uri nunca é derivado de input
-    # arbitrário (evita roubo do authorization code / login CSRF).
+def _consumir_oauth_state(state: str) -> str:
+    """Valida e consome o state nonce do OAuth, devolvendo a origin."""
     _podar_oauth_states()
-    registro = OAUTH_STATES.pop(payload.state, None)  # uso único
+    registro = OAUTH_STATES.pop(state, None)  # uso único
     if not registro:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -548,14 +533,22 @@ def login_google(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Origem de redirecionamento inválida.",
         )
+    return origin
+
+
+def _validar_google_code(code: str, origin: str) -> dict:
+    """Troca o authorization code e valida o id_token do Google.
+
+    Devolve os claims validados (incluindo o email). Não cria sessão nem
+    usuário — quem chama decide o que fazer com a identidade verificada.
+    """
     redirect_uri = f"{origin}/google_oauth_callback.html"
 
-    # Troca o authorization code por tokens (requer client_secret)
     try:
         token_resp = requests.post(
             "https://oauth2.googleapis.com/token",
             data={
-                "code": payload.code,
+                "code": code,
                 "client_id": GOOGLE_CLIENT_ID,
                 "client_secret": GOOGLE_CLIENT_SECRET,
                 "redirect_uri": redirect_uri,
@@ -585,8 +578,6 @@ def login_google(
             detail="id_token ausente na resposta do Google.",
         )
 
-    # Valida o id_token junto ao Google (assinatura, expiração, emissor e
-    # audience) via tokeninfo — sem depender de biblioteca cripto local.
     try:
         info_resp = requests.get(
             "https://oauth2.googleapis.com/tokeninfo",
@@ -608,7 +599,6 @@ def login_google(
             detail="Falha ao validar o token do Google.",
         )
 
-    # Valida claims: audience, emissor e expiração
     if info.get("aud") != GOOGLE_CLIENT_ID:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -632,8 +622,6 @@ def login_google(
             detail="Token inválido: expiração ausente.",
         )
 
-    # email_verified (quando presente no id_token): contas Google com e-mail
-    # não verificado não devem conseguir criar conta (ISSUE 5).
     email_verified = info.get("email_verified")
     if email_verified is not None and str(email_verified).strip().lower() in ("false", "0", "no"):
         raise HTTPException(
@@ -641,12 +629,36 @@ def login_google(
             detail="Conta Google com e-mail não verificado.",
         )
 
-    email = info.get("email")
-    if not email:
+    if not info.get("email"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token Google inválido: sem email",
         )
+
+    return info
+
+
+@app.post("/api/auth/login/google")
+def login_google(
+    payload: GoogleLoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    if not _google_oauth_ativo():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Login com Google desativado.",
+        )
+
+    _verificar_limite_taxa(f"google:{_ip_do_cliente(request)}", 10, 900)
+
+    # O state é um nonce emitido por POST /api/auth/oauth/state (ISSUE 5):
+    # validado como uso único, TTL e origin antes da troca do code.
+    origin = _consumir_oauth_state(payload.state)
+
+    info = _validar_google_code(payload.code, origin)
+    email = info["email"]
 
     user = get_user_by_username(db, email)
     if not user:
@@ -667,6 +679,48 @@ def login_google(
         "success": True,
         "message": "Autenticado via Google.",
         "session_token": session_token,
+    }
+
+
+@app.post("/api/auth/mfa/google")
+def mfa_google(
+    payload: GoogleLoginRequest,
+    request: Request,
+    session_token: Optional[str] = Cookie(None),
+    username: str = Depends(verificar_autenticacao),
+):
+    """Confirma a identidade Google do usuário logado para autorizar um novo 2FA.
+
+    Não cria nem alterna sessão: apenas verifica que o e-mail da conta Google
+    é o mesmo da conta logada e libera a regeneração do QR Code por alguns
+    minutos (uso único, vinculado à sessão atual).
+    """
+    if not _google_oauth_ativo():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Login com Google desativado.",
+        )
+
+    _verificar_limite_taxa(f"mfa-google:{_ip_do_cliente(request)}", 10, 900)
+    origin = _consumir_oauth_state(payload.state)
+    info = _validar_google_code(payload.code, origin)
+    email = info["email"]
+
+    if email.strip().lower() != username.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A conta Google informada não corresponde ao usuário logado.",
+        )
+    if not session_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida.",
+        )
+
+    profile.marcar_mfa_google_autorizado(session_token, username)
+    return {
+        "success": True,
+        "message": "Conta Google verificada. Gere o novo QR Code.",
     }
 
 

@@ -1,6 +1,11 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      # O build precisa de rede para apk/uv. Em ambientes onde o DNS do
+      # daemon Docker está quebrado (ex.: systemd-resolved), a rede do host
+      # evita a falha "DNS: transient error" durante o apk add.
+      network: host
     container_name: fincontrol_app
     ports:
       - "8520:8520"

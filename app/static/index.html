@@ -15,7 +15,7 @@
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <!-- Versão dos assets para cache-busting: incremente manualmente ao deploy (ex: v1 -> v2) -->
-    <link rel="stylesheet" href="css/style.css?v=50">
+    <link rel="stylesheet" href="css/style.css?v=54">
 </head>
 
 <body>
@@ -867,6 +867,59 @@
                     </div>
                 </div>
 
+                <!-- Autenticação em duas etapas (2FA) -->
+                <div class="settings-card glass">
+                    <h3><i class="fa-solid fa-qrcode"></i> Autenticação em duas etapas (2FA)</h3>
+                    <div class="settings-form">
+                        <p style="color:var(--text-secondary);margin-bottom:4px;">
+                            Perdeu o dispositivo? Autentique-se com a senha atual ou com sua conta Google para gerar um
+                            novo QR Code. O 2FA atual continua válido até você confirmar um código do novo aplicativo.
+                        </p>
+                        <div id="mfa-reset-step-password">
+                            <div class="input-group">
+                                <label for="profile-mfa-password">Senha atual</label>
+                                <input type="password" id="profile-mfa-password"
+                                    placeholder="Confirme sua senha atual" autocomplete="current-password">
+                            </div>
+                            <button id="btn-mfa-reset" class="btn btn-primary"><i class="fa-solid fa-qrcode"></i>
+                                Gerar novo QR Code</button>
+                            <div id="mfa-google-group" class="hidden"
+                                style="display:flex;align-items:center;gap:10px;margin-top:10px;justify-content:center;">
+                                <span style="color:var(--text-secondary);font-size:12px;">ou</span>
+                                <button id="btn-mfa-google" type="button" class="btn btn-secondary">
+                                    <i class="fa-brands fa-google"></i> Conectar com Google
+                                </button>
+                            </div>
+                        </div>
+                        <div id="mfa-reset-step-setup" class="hidden" style="text-align:center;">
+                            <p style="color:var(--text-secondary);">Escaneie o QR Code no novo autenticador (ou use a
+                                chave manual) e informe o código de 6 dígitos para confirmar.</p>
+                            <div class="qr-container" style="display:flex;justify-content:center;margin:15px 0;">
+                                <img id="mfa-reset-qr" src="" alt="Novo QR Code 2FA"
+                                    style="border:6px solid white;border-radius:8px;max-width:180px;height:180px;">
+                            </div>
+                            <div class="input-group">
+                                <label>Chave de Configuração Manual</label>
+                                <input type="text" id="mfa-reset-secret" readonly
+                                    style="text-align:center;font-family:monospace;font-size:14px;background:rgba(255,255,255,0.05);color:var(--color-receita);">
+                            </div>
+                            <div class="input-group">
+                                <label for="mfa-reset-code">Código do novo autenticador</label>
+                                <input type="text" id="mfa-reset-code" placeholder="Código de 6 dígitos"
+                                    maxlength="6" inputmode="numeric" autocomplete="one-time-code">
+                            </div>
+                            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+                                <button id="btn-mfa-confirm" class="btn btn-primary"><i class="fa-solid fa-check"></i>
+                                    Confirmar novo 2FA</button>
+                                <button id="btn-mfa-cancel" class="btn btn-secondary"><i class="fa-solid fa-xmark"></i>
+                                    Cancelar</button>
+                            </div>
+                        </div>
+                        <span id="mfa-reset-msg" class="hidden"
+                            style="margin-left:8px;color:var(--color-receita);font-size:13px;">Novo 2FA ativado!</span>
+                    </div>
+                </div>
+
                 <!-- Configuração de IA -->
                 <div class="settings-card glass">
                     <h3><i class="fa-solid fa-microchip"></i> Configuração de IA</h3>
@@ -922,7 +975,7 @@
     </div>
 
     <!-- Scripts da Aplicação -->
-    <script src="js/app.js?v=50"></script>
+    <script src="js/app.js?v=54"></script>
 </body>
 
 </html>

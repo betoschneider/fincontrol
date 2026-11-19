@@ -24,7 +24,7 @@ O FinControl é **software livre**: você pode **copiar, modificar e redistribui
 ### Autenticação
 
 - Cadastro de usuário com senha.
-- Configuração de 2FA via Google Authenticator, com QR Code e chave manual.
+- Configuração de 2FA via Google Authenticator, com QR Code e chave manual, incluindo **regeneração do QR Code pelo Painel de Controle** (senha atual ou conta Google), útil em caso de perda do dispositivo.
 - Login em duas etapas: senha e código TOTP.
 - Redefinição de senha validada por TOTP.
 - Login via Google OAuth por popup, com botão modernizado contendo o logo oficial do Google. Pode ser desabilitado com `GOOGLE_OAUTH_ENABLED=0` no `.env` (o botão some do login e os endpoints OAuth respondem desativado).
@@ -126,7 +126,7 @@ A área da carteira possui uma leve variação visual (fundo sutilmente azulado 
 
 - **Patrimônio total** — valor total da carteira com base nas cotações atuais.
   - `metric-delta`: diferença percentual entre o valor atual e o custo médio de compra (tooltip: custo total e data da consulta anterior).
-  - `metric-delta-lastest`: diferença percentual entre o valor atual e o valor registrado na consulta anterior (tooltip: data da consulta anterior).
+  - `metric-delta-lastest`: diferença percentual entre o valor atual e a **última consulta do dia anterior**; se não houve consulta ontem, usa a última consulta disponível (tooltip: data/hora dessa consulta). Sem nenhuma consulta anterior, o percentual não é exibido.
 - Total de ativos monitorados.
 - Soma das metas.
 - Os três cards (**Patrimônio Total**, **Ativos Monitorados** e **Soma das Metas**) ficam **empilhados verticalmente em uma coluna**, com o gráfico de evolução ao lado (veja abaixo).
@@ -503,8 +503,17 @@ uv run python -m compileall app
 | `POST` | `/api/auth/login/step1` | Login etapa 1 (senha) |
 | `POST` | `/api/auth/login/step2` | Login etapa 2 (TOTP) |
 | `POST` | `/api/auth/login/google` | Login via Google OAuth |
+| `POST` | `/api/auth/mfa/google` | Reautoriza via Google o reset de 2FA do usuário logado |
 | `POST` | `/api/auth/reset-password` | Redefinição de senha |
 | `POST` | `/api/auth/logout` | Logout |
+
+### Perfil / 2FA
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `POST` | `/api/profile/mfa/reset` | Gera novo segredo TOTP pendente (senha ou Google) |
+| `POST` | `/api/profile/mfa/confirm` | Valida código do novo autenticador e ativa o 2FA |
+| `POST` | `/api/profile/mfa/cancel` | Descarta uma configuração de 2FA pendente |
 
 ### Controle Financeiro
 
@@ -602,7 +611,7 @@ uv run python -m compileall app
 ### Boas Práticas de Segurança
 
 - **Hash de Senha com `bcrypt`**: as funções `hash_password` e `verify_password` utilizam `bcrypt`.
-- **Autenticação de Dois Fatores (2FA) com TOTP**: registro, login em dois passos e redefinição de senha usam `pyotp`. O `totp_secret` é gerado uma única vez no cadastro e devolvido apenas para o setup (uso único; nenhum outro endpoint o reexpõe).
+- **Autenticação de Dois Fatores (2FA) com TOTP**: registro, login em dois passos e redefinição de senha usam `pyotp`. O `totp_secret` é gerado no cadastro e devolvido apenas para o setup (uso único; nenhum outro endpoint o reexpõe). O Painel de Controle permite **gerar um novo QR Code** (reautenticação por **senha atual ou conta Google**; no Google, o e-mail precisa ser o mesmo da conta logada e a autorização é de uso único, vinculada à sessão; confirmação de um código do novo autenticador; o segredo só é substituído após essa confirmação, e as demais sessões são invalidadas). O QR é gerado localmente com `segno` — o segredo TOTP não é enviado a serviços externos de imagem.
 - **OAuth com `state` nonce**: o `state` do Google é um nonce aleatório emitido pelo servidor (`POST /api/auth/oauth/state`), de uso único e com TTL, vinculado à origin permitida — mitiga login CSRF. O `email_verified` do Google é checado quando presente.
 - **Autenticação apenas por cookie**: o header `Authorization: Bearer` foi removido — reduz a superfície caso um token vaze para logs/referrers.
 - **Validação de Entrada com Pydantic** em todos os endpoints.
@@ -612,7 +621,7 @@ uv run python -m compileall app
 
 ### Nota sobre sessões, limite de taxa e state OAuth em memória
 
-Sessões, limite de taxa e o `state` do OAuth vivem em memória: sessões são perdidas no restart e o limite de taxa é por processo. Para múltiplas instâncias ou maior robustez, migrar para Redis (ex.: `slowapi`/`fastapi-limiter` + sessões em Redis/PostgreSQL).
+Sessões, limite de taxa, o `state` do OAuth e o 2FA pendente de confirmação vivem em memória: sessões são perdidas no restart e o limite de taxa é por processo. Para múltiplas instâncias ou maior robustez, migrar para Redis (ex.: `slowapi`/`fastapi-limiter` + sessões em Redis/PostgreSQL).
 
 ---
 
@@ -623,3 +632,4 @@ Sessões, limite de taxa e o `state` do OAuth vivem em memória: sessões são p
 - [CORS MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS): Documentação sobre CORS e como configurá-lo corretamente.
 - [bcrypt](https://pypi.org/project/bcrypt/): Documentação da biblioteca `bcrypt` para hash de senhas.
 - [pyotp](https://pypi.org/project/pyotp/): Documentação da biblioteca `pyotp` para autenticação de dois fatores.
+- [segno](https://pypi.org/project/segno/): Geração local dos QR Codes de configuração do 2FA.

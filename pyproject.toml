@@ -23,4 +23,5 @@ dependencies = [
     "python-dateutil>=2.8.2",
     "yfinance>=0.2.22",
     "lxml>=4.9.3",
+    "segno>=1.6.6",
 ]

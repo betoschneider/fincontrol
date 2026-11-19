@@ -261,10 +261,12 @@ def _investment_payload(items, db=None, owner_id=None):
     if total_cost > 0 and portfolio_total > 0:
         portfolio_yield = round((portfolio_total / total_cost - 1) * 100, 2)
 
-    # Métrica delta-latest: variação do patrimônio em relação à última consulta do dia anterior.
-    # A referência (last_*) fica congelada durante o dia; o último valor consultado (current_*)
-    # é promovido a referência na primeira consulta de um novo dia.
-    metric_delta_latest = 0.0
+    # Métrica delta-latest: variação do patrimônio em relação à última consulta
+    # do dia anterior. A referência (last_*) fica congelada durante o dia; o
+    # último valor consultado (current_*) é promovido a referência na primeira
+    # consulta de um novo dia. Se não houve consulta no dia anterior, usa a
+    # última consulta disponível (a data é exibida no card).
+    metric_delta_latest = None
     last_query_date = None
     if db is not None and owner_id is not None:
         metric = db.query(InvestmentMetric).filter(
@@ -286,11 +288,15 @@ def _investment_payload(items, db=None, owner_id=None):
             metric.current_value = round(portfolio_total, 2)
             metric.current_date = agora
 
-        if metric.last_portfolio_value:
+        tem_referencia = (
+            metric.last_portfolio_value is not None
+            and metric.last_query_date is not None
+        )
+        if tem_referencia:
             prev = metric.last_portfolio_value
             if prev > 0 and portfolio_total > 0:
                 metric_delta_latest = round((portfolio_total / prev - 1) * 100, 2)
-            last_query_date = metric.last_query_date.isoformat() if metric.last_query_date else None
+            last_query_date = metric.last_query_date.isoformat()
 
         # Histórico diário da carteira (gráfico de evolução): 1 linha por dia,
         # atualizada a cada consulta — a consulta mais recente do dia vence.
